@@ -53,20 +53,27 @@ def fetch_book(pair, bitstamp):
 
 
 def top_walls(levels, price, side, band=0.12, bin_pct=0.004, n=3):
+    """Bids neeche ki taraf aur asks upar ki taraf bin hote hain, taake ek hi bin mein dono na milen."""
+    import math
     step = price * bin_pct
     acc = {}
     for p, v in levels:
         if abs(p / price - 1) > band:
             continue
-        k = int(round(p / step))
-        acc[k] = acc.get(k, 0.0) + p * v
+        if side == "bid" and p > price:
+            continue
+        if side == "ask" and p < price:
+            continue
+        k = math.floor(p / step) if side == "bid" else math.ceil(p / step)
+        usd, qty = acc.get(k, (0.0, 0.0))
+        acc[k] = (usd + p * v, qty + v)
     out = []
-    for k, usd in sorted(acc.items(), key=lambda kv: -kv[1]):
+    for k, (usd, qty) in sorted(acc.items(), key=lambda kv: -kv[1][0]):
         if all(abs(k - o[0]) >= 3 for o in out):
-            out.append((k, usd))
+            out.append((k, usd, usd / qty if qty else k * step))
         if len(out) == n:
             break
-    return [{"side": side, "price": k * step, "usd": usd} for k, usd in out]
+    return [{"side": side, "price": avg, "usd": usd} for k, usd, avg in out]
 
 
 # ------------------------------------------------------------ liquidation zones
