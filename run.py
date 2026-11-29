@@ -10,45 +10,51 @@ import report
 import report_pretty
 
 ATTACHMENT = None  # subah ki report ke liye audio (base64 MP3)
-CHART_B64 = None   # BTC chart ki PNG (base64)
-CHART_TEXT = None  # BTC chart ka Roman Urdu tajziya
+PACK = None        # market_pack.build_all() ka nateeja (3 coins ke charts, mood, tajziya)
 
 BANNER = (
     '<div style="background:#312e81;color:#e0e7ff;border-radius:10px;padding:10px 14px;'
     'font-size:13px;margin:0 0 12px">&#128266; Khabron ki audio attach hai: '
     'subah-ki-khabrein.mp3 kholein aur play dabayein.</div>'
 )
+COIN_COLORS = {"BTC": "#f7931a", "ETH": "#8ea2ff", "SOL": "#14f195"}
 
 
-def chart_block_html(inline=True):
-    body = htmllib.escape(CHART_TEXT or "").replace("\n", "<br>")
+def coin_card_html(c, inline=True):
+    body = htmllib.escape(c["text"]).replace("\n", "<br>")
     if inline:
-        img = ('<img src="cid:btc-chart" alt="BTC chart" width="100%" '
-               'style="width:100%;border-radius:10px;display:block">')
+        img = ('<img src="cid:%s" alt="%s chart" width="100%%" '
+               'style="width:100%%;border-radius:10px;display:block">' % (c["cid"], c["sym"]))
     else:
         img = ('<div style="color:#94a3b8;font-size:13px">Chart attachment '
-               '(btc-chart.png) mein hai.</div>')
+               '(%s.png) mein hai.</div>' % c["cid"])
+    color = COIN_COLORS.get(c["sym"], "#f7931a")
     return (
         '<table width="100%" cellpadding="0" cellspacing="0" bgcolor="#1e293b" '
         'style="background:#1e293b;border-radius:14px;margin-bottom:18px"><tr>'
         '<td style="padding:18px 20px">'
-        '<div style="font-size:12px;letter-spacing:2px;color:#f7931a;font-weight:bold;'
-        'margin-bottom:10px">BTC CHART AUR TAJZIYA</div>'
+        '<div style="font-size:12px;letter-spacing:2px;color:' + color + ';font-weight:bold;'
+        'margin-bottom:10px">' + htmllib.escape(c["name"].upper()) + ' CHART AUR TAJZIYA</div>'
         + img +
         '<div style="color:#f1f5f9;font-size:14px;line-height:1.6;margin-top:12px">'
         + body + '</div></td></tr></table>'
     )
 
 
-def insert_chart(html_body, inline=True):
-    """Chart ka card pehle coin card se pehle lagata hai."""
+def insert_pack(html_body, inline=True):
+    """Mood card aur coin charts pehle coin card se pehle lagata hai."""
+    if not PACK:
+        return html_body
+    block = PACK.get("mood_html", "") + "".join(coin_card_html(c, inline) for c in PACK.get("coins", []))
+    if not block:
+        return html_body
     i = html_body.find("border-left:6px solid")
     if i == -1:
         return html_body
     j = html_body.rfind("<table", 0, i)
     if j == -1:
         return html_body
-    return html_body[:j] + chart_block_html(inline) + html_body[j:]
+    return html_body[:j] + block + html_body[j:]
 
 
 def _post(key, payload):
@@ -62,7 +68,7 @@ def _post(key, payload):
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=90) as r:
         return r.status
 
 
@@ -78,13 +84,16 @@ def send_email(subject, html_body, text_body):
         attachments = []
         if ATTACHMENT:
             attachments.append({"filename": "subah-ki-khabrein.mp3", "content": ATTACHMENT})
-        if CHART_B64:
-            body = insert_chart(body, inline)
-            text = text + "\nBTC tajziya:\n" + (CHART_TEXT or "") + "\n"
-            att = {"filename": "btc-chart.png", "content": CHART_B64}
-            if inline:
-                att["content_id"] = "btc-chart"
-            attachments.append(att)
+        if PACK and (PACK.get("coins") or PACK.get("mood_text")):
+            body = insert_pack(body, inline)
+            if PACK.get("mood_text"):
+                text += "\n" + PACK["mood_text"] + "\n"
+            for c in PACK.get("coins", []):
+                text += "\n" + c["name"] + " tajziya:\n" + c["text"] + "\n"
+                att = {"filename": c["cid"] + ".png", "content": c["png_b64"]}
+                if inline:
+                    att["content_id"] = c["cid"]
+                attachments.append(att)
         payload = {
             "from": "Crypto Bot <onboarding@resend.dev>",
             "to": [to],
@@ -102,10 +111,10 @@ def send_email(subject, html_body, text_body):
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")
         print("Resend error", e.code, detail)
-        if CHART_B64 and e.code in (400, 422):
-            # inline image support na ho to chart ko sirf attachment ki tarah bhejein
+        if PACK and e.code in (400, 422):
+            # inline image support na ho to charts ko sirf attachment ki tarah bhejein
             status = _post(key, build(False))
-            print("Email (chart attachment ke saath) bhej di gayi:", subject, status)
+            print("Email (charts attachment ke saath) bhej di gayi:", subject, status)
         else:
             raise
 
@@ -116,21 +125,26 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "morning"
     if mode == "morning":
         try:
+            import market_pack
+
+            PACK = market_pack.build_all(".")
+            print("Market pack ban gaya:", [c["sym"] for c in PACK["coins"]])
+        except Exception as e:  # pack fail ho to bhi report email ho jaye
+            print("Market pack nahi ban saka, bina charts ke bhej rahe hain:", e)
+            PACK = None
+        try:
             import audio
 
+            if PACK and PACK.get("audio_hi"):
+                _orig = audio.build_segments
+
+                def _with_market():
+                    segs = _orig()
+                    return segs[:-2] + [("hi", "com", PACK["audio_hi"])] + segs[-2:]
+
+                audio.build_segments = _with_market
             ATTACHMENT = audio.build_mp3_b64()
             print("Audio ban gayi.")
         except Exception as e:  # audio fail ho to bhi report email ho jaye
             print("Audio nahi ban saki, bina audio ke bhej rahe hain:", e)
-        try:
-            import base64
-
-            import btc_chart
-
-            CHART_TEXT = btc_chart.build_btc_report("btc-chart.png")
-            with open("btc-chart.png", "rb") as f:
-                CHART_B64 = base64.b64encode(f.read()).decode("ascii")
-            print("BTC chart ban gayi.")
-        except Exception as e:  # chart fail ho to bhi report email ho jaye
-            print("BTC chart nahi ban saki, bina chart ke bhej rahe hain:", e)
     {"morning": report_pretty.morning, "alert": report.alert, "test": report.test}[mode]()
