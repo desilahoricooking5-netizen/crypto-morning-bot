@@ -60,8 +60,10 @@ def liquidity_levels(df, lookback=120):
     d = df.iloc[-lookback:].reset_index(drop=True)
     price = d["close"].iloc[-1]
     hi, lo = swing_points(d, 4)
-    highs = sorted({round(v, -1) for _, v in hi if v > price})[:3]
-    lows = sorted({round(v, -1) for _, v in lo if v < price}, reverse=True)[:3]
+    step = price * 0.003
+    rnd = lambda v: round(v / step) * step
+    highs = sorted({rnd(v) for _, v in hi if v > price})[:3]
+    lows = sorted({rnd(v) for _, v in lo if v < price}, reverse=True)[:3]
     prev = df.iloc[-2]
     week = df.iloc[-8:-1]
     levels = [("PDH", prev["high"]), ("PDL", prev["low"]),
@@ -80,6 +82,7 @@ def volume_profile(df, lookback=90, bins=40):
         k = min(np.searchsorted(edges, typical, side="right") - 1, bins - 1)
         vol[max(k, 0)] += r["volume"]
     return mids, vol, edges
+
 
 
 def key_levels(df, min_gap=0.012):
@@ -109,13 +112,28 @@ def key_levels(df, min_gap=0.012):
         sup.append((sup[-1] if sup else p) * 0.97)
     return sup, res
 
-
 # ------------------------------------------------------------------- analysis
+def usd_fmt(v):
+    v = float(v)
+    if v >= 1e6:
+        return f"{v / 1e6:.1f}M"
+    if v >= 1e3:
+        return f"{v / 1e3:.0f}K"
+    return f"{v:.0f}"
+
+
 def fmt(x):
-    return f"{x:,.0f}"
+    x = float(x)
+    if x >= 1000:
+        return f"{x:,.0f}"
+    if x >= 100:
+        return f"{x:,.1f}"
+    if x >= 1:
+        return f"{x:,.2f}"
+    return f"{x:.4f}"
 
 
-def build_analysis(df):
+def build_analysis(df, extras=None):
     """Rule-based Roman Urdu note. Not a prediction, not advice."""
     last = df.iloc[-1]
     p = last["close"]
@@ -147,7 +165,7 @@ def build_analysis(df):
     r1, r2 = res
 
     lines = [
-        f"Kal ki close: {fmt(p)} dollar.",
+        f"Abhi ki qeemat: {fmt(p)} dollar.",
         trend,
         align,
         f"EMA ke hisaab se: {ema_state}. SMA ke hisaab se: {sma_state}.",
@@ -161,13 +179,43 @@ def build_analysis(df):
         f"2) Side-ways: agar {fmt(s1)} se {fmt(r1)} ke andar rahe, to kuch din range-bound rehne ka imkan hai.",
         f"3) Neeche ka raasta: agar {fmt(s1)} ke neeche band ho, to {fmt(s2)} ki taraf giravat ka imkan banta hai.",
         "",
+    ]
+    if extras:
+        lines += liquidation_lines(p, extras)
+    lines += [
+        "",
         "Ye maloomat hai, trading ka mashwara nahi. Moving averages pichli qeematon se banti hain, is liye lagging hain.",
     ]
     return "\n".join(lines)
 
 
+def liquidation_lines(p, extras):
+    """Liquidation zones (andaza) aur order book walls ki tafseel, Roman Urdu."""
+    out = ["", "Liquidation aur walls (tafseel):"]
+    longs = sorted([z for z in extras.get("zones", []) if z["side"] == "long"], key=lambda z: -z["mid"])
+    shorts = sorted([z for z in extras.get("zones", []) if z["side"] == "short"], key=lambda z: z["mid"])
+    if longs:
+        t = ", ".join(f"{fmt(z['mid'])} ({abs(z['mid'] / p - 1) * 100:.1f}% neeche, shiddat {z['strength']:.0f}%)" for z in longs)
+        out.append(f"- Neeche LONG liquidation zones (andaza): {t}. Agar qeemat yahan pahunche to longs ke forced sells se giravat tez ho sakti hai.")
+    if shorts:
+        t = ", ".join(f"{fmt(z['mid'])} ({abs(z['mid'] / p - 1) * 100:.1f}% upar, shiddat {z['strength']:.0f}%)" for z in shorts)
+        out.append(f"- Upar SHORT liquidation zones (andaza): {t}. Agar qeemat yahan pahunche to shorts ke forced buys se tezi aa sakti hai.")
+    bids = sorted([w for w in extras.get("walls", []) if w["side"] == "bid"], key=lambda w: -w["usd"])
+    asks = sorted([w for w in extras.get("walls", []) if w["side"] == "ask"], key=lambda w: -w["usd"])
+    venue = extras.get("venue", "exchange")
+    if bids:
+        t = ", ".join(f"{fmt(w['price'])} ({usd_fmt(w['usd'])} dollar ke orders, {abs(w['price'] / p - 1) * 100:.1f}% neeche)" for w in bids)
+        out.append(f"- {venue} par sab se bari BUY walls: {t}.")
+    if asks:
+        t = ", ".join(f"{fmt(w['price'])} ({usd_fmt(w['usd'])} dollar ke orders, {abs(w['price'] / p - 1) * 100:.1f}% upar)" for w in asks)
+        out.append(f"- {venue} par sab se bari SELL walls: {t}.")
+    out.append("- Matlab: wall ya liquidation zone par qeemat ruk bhi sakti hai aur zone toot kar tez bhi chal sakti hai. Dono imkan barabar rakhein, koi guarantee nahi.")
+    out.append("- Dhyan: liquidation zones model ka andaza hain (aam leverage 10x, 25x, 50x par), asli data nahi. Walls sirf ek exchange ki hain aur orders kisi bhi lamhe hata diye ja sakte hain.")
+    return out
+
+
 # ------------------------------------------------------------------------ plot
-def plot_chart(df, path, title="BTC/USD Daily", show=130, sample=False):
+def plot_chart(df, path, title="BTC/USD Daily", show=130, sample=False, extras=None):
     df = add_indicators(df)
     n = len(df)
     start = n - show
@@ -239,6 +287,20 @@ def plot_chart(df, path, title="BTC/USD Daily", show=130, sample=False):
     axp.text(vol.max() * 0.98, poc, "POC", color="#ffd166", fontsize=8, va="bottom", ha="right")
     ax.axhline(poc, color="#ffd166", linewidth=0.8, linestyle=(0, (6, 4)), alpha=0.6, zorder=2)
 
+    # estimated liquidation zones (model) and order-book walls (right panel)
+    if extras:
+        for z in extras.get("zones", []):
+            col = "#ff9800" if z["side"] == "long" else "#ab47bc"
+            ax.axhspan(z["lo"], z["hi"], color=col, alpha=0.16, zorder=1)
+            ax.text(1, z["mid"], f"{'Long' if z['side'] == 'long' else 'Short'} liq zone {fmt(z['mid'])} (ESTIMATE)",
+                    color=col, fontsize=7.5, va="center", ha="left", zorder=6)
+        for w in extras.get("walls", []):
+            col = "#26c281" if w["side"] == "bid" else "#ef5350"
+            axp.hlines(w["price"], 0, vol.max() * 0.95, color=col, linewidth=4, alpha=0.95)
+            axp.text(vol.max() * 0.96, w["price"], usd_fmt(w['usd']), color=col, fontsize=7,
+                     va="center", ha="right", zorder=6,
+                     bbox=dict(boxstyle="round,pad=0.12", facecolor="#000000", edgecolor="none", alpha=0.8))
+
     # current price tag
     ax.axhline(price, color="white", linewidth=0.8, alpha=0.5, zorder=2)
     ax.annotate(f" {fmt(price)} ", (len(d) - 1, price), xytext=(6, 0), textcoords="offset points",
@@ -247,8 +309,7 @@ def plot_chart(df, path, title="BTC/USD Daily", show=130, sample=False):
 
     # key levels panel
     axk = fig.add_subplot(gs[1, 1], facecolor=PANEL)
-    axk.set_xticks([])
-    axk.set_yticks([])
+    axk.set_xticks([]); axk.set_yticks([])
     for sp in axk.spines.values():
         sp.set_color(GRID)
     sup, res = key_levels(df)
@@ -280,13 +341,13 @@ def plot_chart(df, path, title="BTC/USD Daily", show=130, sample=False):
     plt.setp(ax.get_xticklabels(), visible=False)
     plt.setp(axp.get_yticklabels(), visible=False)
     plt.setp(axp.get_xticklabels(), visible=False)
-    axp.set_title("Volume profile", color=TEXT, fontsize=8, pad=3)
+    axp.set_title("Volume + order book walls" if extras else "Volume profile", color=TEXT, fontsize=7.5, pad=3)
     ax.set_xlim(-1, len(d) + 14)
     ymax = max(d["high"].max(), d["ema200"].iloc[-1], d["sma200"].iloc[-1], d["ema100"].iloc[-1])
     ymin = d["low"].min()
     pad = (ymax - ymin) * 0.07
     ax.set_ylim(ymin - pad, ymax + pad)
-    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: fmt(v)))
 
     step = max(len(d) // 8, 1)
     ticks = list(range(0, len(d), step))
@@ -311,7 +372,7 @@ def plot_chart(df, path, title="BTC/USD Daily", show=130, sample=False):
              fontsize=7.5, ha="right")
     fig.savefig(path, dpi=130, facecolor=BG)
     plt.close(fig)
-    return build_analysis(df)
+    return build_analysis(df, extras)
 
 
 # ------------------------------------------------------------------ live data
