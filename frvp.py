@@ -95,7 +95,7 @@ def frvp_text(tf, df, anchor, prof):
     lines = [
         f"{tf} Fixed Range Volume Profile: range {adate} ke high ({C.fmt(ahigh)}) se ab tak, yani {n_range} {unit}.",
         f"POC (sab se zyada volume ki qeemat): {C.fmt(poc)}. Value area (70% volume): {C.fmt(val)} se {C.fmt(vah)}.",
-        f"Kal ki close {C.fmt(p)} hai, jo {where}.",
+        f"{'Kal ki close' if tf == '1D' else 'Aakhri band 4 ghante ki candle ki close'} {C.fmt(p)} hai, jo {where}.",
     ]
     if prof["hvn"]:
         lines.append("HVN (zyada volume wali satah, jahan qeemat ruk sakti hai ya support/resistance banta hai): "
