@@ -64,11 +64,34 @@ def liq_card_html(c, inline=True):
     )
 
 
+def frvp_cards_html(inline=True):
+    out = ""
+    for f in (PACK or {}).get("frvp", []):
+        body = htmllib.escape(f["text"]).replace("\n", "<br>")
+        if inline:
+            img = ('<img src="cid:%s" alt="BTC %s FRVP" width="100%%" '
+                   'style="width:100%%;border-radius:10px;display:block">' % (f["cid"], f["tf"]))
+        else:
+            img = ('<div style="color:#94a3b8;font-size:13px">Chart attachment '
+                   '(%s.png) mein hai.</div>' % f["cid"])
+        out += (
+            '<table width="100%" cellpadding="0" cellspacing="0" bgcolor="#1e293b" '
+            'style="background:#1e293b;border-radius:14px;margin-bottom:18px"><tr>'
+            '<td style="padding:18px 20px">'
+            '<div style="font-size:12px;letter-spacing:2px;color:#ffd166;font-weight:bold;'
+            'margin-bottom:10px">BTC ' + htmllib.escape(f["tf"]) + ' FIXED RANGE VOLUME PROFILE</div>'
+            + img +
+            '<div style="color:#f1f5f9;font-size:14px;line-height:1.6;margin-top:12px">'
+            + body + '</div></td></tr></table>'
+        )
+    return out
+
+
 def insert_pack(html_body, inline=True):
     """Mood card aur coin charts pehle coin card se pehle lagata hai."""
     if not PACK:
         return html_body
-    block = PACK.get("mood_html", "") + "".join(coin_card_html(c, inline) + liq_card_html(c, inline) for c in PACK.get("coins", []))
+    block = PACK.get("mood_html", "") + "".join(coin_card_html(c, inline) + liq_card_html(c, inline) + (frvp_cards_html(inline) if c["sym"] == "BTC" else "") for c in PACK.get("coins", []))
     if not block:
         return html_body
     i = html_body.find("border-left:6px solid")
@@ -124,6 +147,13 @@ def send_email(subject, html_body, text_body):
                     if inline:
                         att2["content_id"] = liq["cid"]
                     attachments.append(att2)
+        if PACK:
+            for f in PACK.get("frvp", []):
+                text += "\nBTC " + f["tf"] + " Fixed Range Volume Profile:\n" + f["text"] + "\n"
+                att3 = {"filename": f["cid"] + ".png", "content": f["png_b64"]}
+                if inline:
+                    att3["content_id"] = f["cid"]
+                attachments.append(att3)
         payload = {
             "from": "Crypto Bot <onboarding@resend.dev>",
             "to": [to],
@@ -162,6 +192,13 @@ if __name__ == "__main__":
         except Exception as e:  # pack fail ho to bhi report email ho jaye
             print("Market pack nahi ban saka, bina charts ke bhej rahe hain:", e)
             PACK = None
+        if PACK is not None:
+            try:
+                import frvp
+
+                PACK["frvp"] = frvp.build_all(".")
+            except Exception as e:  # FRVP fail ho to baqi email phir bhi jaye
+                print("FRVP nahi ban saka:", e)
         try:
             import audio
 
