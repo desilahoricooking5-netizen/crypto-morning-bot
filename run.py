@@ -41,11 +41,34 @@ def coin_card_html(c, inline=True):
     )
 
 
+def liq_card_html(c, inline=True):
+    liq = c.get("liq")
+    if not liq:
+        return ""
+    body = htmllib.escape(liq["text"]).replace("\n", "<br>")
+    if inline:
+        img = ('<img src="cid:%s" alt="%s liquidation chart" width="100%%" '
+               'style="width:100%%;border-radius:10px;display:block">' % (liq["cid"], c["sym"]))
+    else:
+        img = ('<div style="color:#94a3b8;font-size:13px">Liquidation chart attachment '
+               '(%s.png) mein hai.</div>' % liq["cid"])
+    return (
+        '<table width="100%" cellpadding="0" cellspacing="0" bgcolor="#1e293b" '
+        'style="background:#1e293b;border-radius:14px;margin-bottom:18px"><tr>'
+        '<td style="padding:18px 20px">'
+        '<div style="font-size:12px;letter-spacing:2px;color:#ff9800;font-weight:bold;'
+        'margin-bottom:10px">' + htmllib.escape(c["name"].upper()) + ' LIQUIDATION CHART</div>'
+        + img +
+        '<div style="color:#f1f5f9;font-size:14px;line-height:1.6;margin-top:12px">'
+        + body + '</div></td></tr></table>'
+    )
+
+
 def insert_pack(html_body, inline=True):
     """Mood card aur coin charts pehle coin card se pehle lagata hai."""
     if not PACK:
         return html_body
-    block = PACK.get("mood_html", "") + "".join(coin_card_html(c, inline) for c in PACK.get("coins", []))
+    block = PACK.get("mood_html", "") + "".join(coin_card_html(c, inline) + liq_card_html(c, inline) for c in PACK.get("coins", []))
     if not block:
         return html_body
     i = html_body.find("border-left:6px solid")
@@ -94,6 +117,13 @@ def send_email(subject, html_body, text_body):
                 if inline:
                     att["content_id"] = c["cid"]
                 attachments.append(att)
+                liq = c.get("liq")
+                if liq:
+                    text += "\n" + c["name"] + " liquidation chart:\n" + liq["text"] + "\n"
+                    att2 = {"filename": liq["cid"] + ".png", "content": liq["png_b64"]}
+                    if inline:
+                        att2["content_id"] = liq["cid"]
+                    attachments.append(att2)
         payload = {
             "from": "Crypto Bot <onboarding@resend.dev>",
             "to": [to],
