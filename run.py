@@ -5,6 +5,10 @@ import os
 import sys
 import urllib.error
 import urllib.request
+import base64
+import datetime
+import io
+import zipfile
 
 import report
 import report_pretty
@@ -87,11 +91,22 @@ def frvp_cards_html(inline=True):
     return out
 
 
+DOWNLOAD_NOTE = (
+    '<table width="100%" cellpadding="0" cellspacing="0" bgcolor="#14532d" '
+    'style="background:#14532d;border-radius:12px;margin-bottom:16px"><tr>'
+    '<td style="padding:12px 16px;color:#dcfce7;font-size:13px;line-height:1.5">'
+    '&#11015; <b>Charts download karne ke liye:</b> email ke neeche attachments dekhein. '
+    'Har chart alag PNG file hai (tareekh ke saath), aur sab ek saath chahiye to '
+    '<b>crypto-charts-...zip</b> file kholein. Phone par attachment par tap kar ke download karein.'
+    '</td></tr></table>'
+)
+
+
 def insert_pack(html_body, inline=True):
     """Mood card aur coin charts pehle coin card se pehle lagata hai."""
     if not PACK:
         return html_body
-    block = PACK.get("mood_html", "") + "".join(coin_card_html(c, inline) + liq_card_html(c, inline) + (frvp_cards_html(inline) if c["sym"] == "BTC" else "") for c in PACK.get("coins", []))
+    block = DOWNLOAD_NOTE + PACK.get("mood_html", "") + "".join(coin_card_html(c, inline) + liq_card_html(c, inline) + (frvp_cards_html(inline) if c["sym"] == "BTC" else "") for c in PACK.get("coins", []))
     if not block:
         return html_body
     i = html_body.find("border-left:6px solid")
@@ -154,6 +169,19 @@ def send_email(subject, html_body, text_body):
                 if inline:
                     att3["content_id"] = f["cid"]
                 attachments.append(att3)
+        stamp = datetime.date.today().isoformat()
+        pngs = []
+        for att in attachments:
+            if att["filename"].endswith(".png"):
+                att["filename"] = att["filename"][:-4] + "-" + stamp + ".png"
+                pngs.append(att)
+        if pngs:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+                for att in pngs:
+                    z.writestr(att["filename"], base64.b64decode(att["content"]))
+            attachments.append({"filename": "crypto-charts-" + stamp + ".zip",
+                                "content": base64.b64encode(buf.getvalue()).decode("ascii")})
         payload = {
             "from": "Crypto Bot <onboarding@resend.dev>",
             "to": [to],
