@@ -189,6 +189,172 @@ def mood_block(fg, dom):
     return text, html
 
 
+# ------------------------------------------------------------ liquidation chart
+def liq_profile(df, lookback=90, band=0.18, bin_pct=0.004, mmr=0.005):
+    """Poori liquidation map (andaza): har qeemat-bin ke liye long aur short ka wazan (0-100)."""
+    d = df.iloc[-lookback:].reset_index(drop=True)
+    price = float(df["close"].iloc[-1])
+    lows, highs = d["low"].values, d["high"].values
+    step = price * bin_pct
+    nb = int(band / bin_pct)
+    centers = price + step * np.arange(-nb, nb + 1)
+    longw = np.zeros(len(centers))
+    shortw = np.zeros(len(centers))
+    for i, r in d.iterrows():
+        entry = (r["high"] + r["low"] + r["close"]) / 3
+        after_low, after_high = lows[i:].min(), highs[i:].max()
+        for lev, w in ((10, 0.5), (25, 0.3), (50, 0.2)):
+            ll = entry * (1 - 1 / lev + mmr)
+            sl = entry * (1 + 1 / lev - mmr)
+            if ll < price and after_low > ll:
+                k = int(round((ll - price) / step)) + nb
+                if 0 <= k < len(centers):
+                    longw[k] += r["volume"] * w
+            if sl > price and after_high < sl:
+                k = int(round((sl - price) / step)) + nb
+                if 0 <= k < len(centers):
+                    shortw[k] += r["volume"] * w
+    peak = max(longw.max(), shortw.max(), 1e-9)
+    return centers, longw / peak * 100, shortw / peak * 100
+
+
+def okx_liqs(sym):
+    """OKX ki public API: aakhri 100 asli liquidations (free)."""
+    d = _get_json("https://www.okx.com/api/v5/public/liquidation-orders"
+                  f"?instType=SWAP&instFamily={sym}-USDT&state=filled")
+    det = ((d.get("data") or [{}])[0]).get("details", [])
+    return [{"px": float(x["bkPx"]), "sz": float(x["sz"]), "pos": x["posSide"], "ts": int(x["ts"])}
+            for x in det if x.get("bkPx")]
+
+
+def liq_card_text(price, okx):
+    lines = [
+        "Is chart ko kaise parhein:",
+        "- Orange patti (neeche) = longs ki andaza lagayi gayi liquidation. Qeemat wahan pahunche to longs ki forced selling se giravat tez ho sakti hai.",
+        "- Jamni patti (upar) = shorts ki andaza lagayi gayi liquidation. Qeemat wahan pahunche to shorts ki forced buying se tezi aa sakti hai.",
+        "- Hara aur laal (beech ka panel) = Bitstamp order book ka asli jama hua size; khari lakeer wali jagah bari wall hai.",
+        "- Daayen panel = OKX par haal ki ASLI liquidations (aakhri 100).",
+    ]
+    if okx:
+        longs = [x for x in okx if x["pos"] == "long"]
+        shorts = [x for x in okx if x["pos"] == "short"]
+        ts = [x["ts"] for x in okx]
+        mins = max((max(ts) - min(ts)) / 60000.0, 1.0)
+        span = f"taqreeban {mins:.0f} minute" if mins < 120 else f"taqreeban {mins / 60:.1f} ghante"
+        lines.append(f"OKX par aakhri {len(okx)} liquidations ({span}): {len(longs)} long aur {len(shorts)} short.")
+        if len(longs) > len(shorts) * 1.5:
+            lines.append("  Zyada long liquidate hue: girawat mein longs phanse hain.")
+        elif len(shorts) > len(longs) * 1.5:
+            lines.append("  Zyada short liquidate hue: tezi mein shorts phanse hain.")
+        else:
+            lines.append("  Long aur short kareeb barabar liquidate hue.")
+        lines.append("  Ye sirf OKX ke aakhri 100 records hain, poore market ki mukammal tasveer nahi.")
+    else:
+        lines.append("OKX ki asli liquidation maloomat aaj nahi mil saki.")
+    lines.append("Dhyan: orange aur jamni patti model ka andaza hain, asli data nahi.")
+    return "\n".join(lines)
+
+
+def plot_liq_chart(sym, name, df, extras, asks, bids, okx, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    price = float(df["close"].iloc[-1])
+    centers, lw, sw = liq_profile(df)
+    lo, hi = price * 0.86, price * 1.14
+    fig = plt.figure(figsize=(14, 8.6), facecolor=C.BG)
+    gs = fig.add_gridspec(1, 3, width_ratios=[3.1, 3.1, 1.4], wspace=0.04,
+                          left=0.07, right=0.97, top=0.84, bottom=0.13)
+    a1 = fig.add_subplot(gs[0, 0], facecolor=C.PANEL)
+    a2 = fig.add_subplot(gs[0, 1], facecolor=C.PANEL, sharey=a1)
+    a3 = fig.add_subplot(gs[0, 2], facecolor=C.PANEL, sharey=a1)
+
+    h = (centers[1] - centers[0]) * 0.92
+    a1.barh(centers, lw, height=h, color="#ff9800", alpha=0.92)
+    a1.barh(centers, sw, height=h, color="#ab47bc", alpha=0.92)
+    a1.set_xlim(0, 112)
+    a1.set_title("Liquidation map (ESTIMATE)", color=C.TEXT, fontsize=10, pad=6)
+    for z in (extras or {}).get("zones", []):
+        col = "#ff9800" if z["side"] == "long" else "#ab47bc"
+        a1.text(108, z["mid"], f"{C.fmt(z['mid'])}  ({(z['mid'] / price - 1) * 100:+.1f}%)", color="white",
+                fontsize=8, va="center", ha="right",
+                bbox=dict(boxstyle="round,pad=0.2", facecolor=col, edgecolor="none", alpha=0.85))
+
+    # order book depth (cumulative, Bitstamp/Kraken)
+    mx = 1.0
+    if bids:
+        bp = sorted([(p, v) for p, v in bids if p >= lo], key=lambda x: -x[0])
+        if bp:
+            px = np.array([p for p, _ in bp])
+            cum = np.cumsum([p * v for p, v in bp]) / 1e6
+            a2.fill_betweenx(px, 0, cum, color="#26c281", alpha=0.35)
+            a2.plot(cum, px, color="#26c281", linewidth=1.4)
+            mx = max(mx, cum.max())
+    if asks:
+        ap = sorted([(p, v) for p, v in asks if p <= hi], key=lambda x: x[0])
+        if ap:
+            px = np.array([p for p, _ in ap])
+            cum = np.cumsum([p * v for p, v in ap]) / 1e6
+            a2.fill_betweenx(px, 0, cum, color="#ef5350", alpha=0.35)
+            a2.plot(cum, px, color="#ef5350", linewidth=1.4)
+            mx = max(mx, cum.max())
+    a2.set_xlim(0, mx * 1.18)
+    venue = (extras or {}).get("venue", "exchange")
+    a2.set_title(f"Order book depth ({venue}, million dollar)", color=C.TEXT, fontsize=10, pad=6)
+    for w in (extras or {}).get("walls", []):
+        col = "#26c281" if w["side"] == "bid" else "#ef5350"
+        a2.hlines(w["price"], 0, mx * 1.18, color=col, linewidth=1.0, linestyle=(0, (3, 3)), alpha=0.9)
+        a2.text(mx * 1.16, w["price"], f"wall {C.usd_fmt(w['usd'])}  {C.fmt(w['price'])}", color=col,
+                fontsize=7.5, va="bottom", ha="right")
+
+    # OKX recent real liquidations
+    a3.set_title("OKX: aakhri 100 asli liquidations", color=C.TEXT, fontsize=8.5, pad=6)
+    if okx:
+        okx_s = sorted(okx, key=lambda x: x["ts"])
+        n = len(okx_s)
+        szs = np.array([x["sz"] for x in okx_s])
+        scale = 160 / max(szs.max(), 1e-9)
+        for i, x in enumerate(okx_s):
+            col = "#ff9800" if x["pos"] == "long" else "#ab47bc"
+            a3.scatter(i / max(n - 1, 1), x["px"], s=18 + x["sz"] * scale, color=col, alpha=0.8,
+                       edgecolor="white", linewidth=0.3)
+        a3.set_xlim(-0.08, 1.08)
+        a3.set_xticks([0, 1])
+        a3.set_xticklabels(["purani", "nayi"], color=C.TEXT, fontsize=8)
+    else:
+        a3.text(0.5, price, "data nahi mila", color=C.TEXT, fontsize=9, ha="center", va="center")
+        a3.set_xlim(0, 1)
+        a3.set_xticks([])
+
+    for a in (a1, a2, a3):
+        a.axhline(price, color="white", linewidth=1.0, alpha=0.9, zorder=5)
+        a.set_ylim(lo, hi)
+        for s in a.spines.values():
+            s.set_color(C.GRID)
+        a.grid(color=C.GRID, linewidth=0.5, alpha=0.7)
+        a.tick_params(colors=C.TEXT, labelsize=8)
+    a1.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: C.fmt(v)))
+    a1.set_xticks([])
+    a2.set_xticks(np.linspace(0, mx, 4))
+    a2.set_xticklabels([f"{v:.1f}" for v in np.linspace(0, mx, 4)], color=C.TEXT, fontsize=8)
+    plt.setp(a2.get_yticklabels(), visible=False)
+    plt.setp(a3.get_yticklabels(), visible=False)
+    a1.text(2, price, f" Qeemat {C.fmt(price)} ", color="black", fontsize=9, fontweight="bold", va="bottom",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="none"), zorder=9)
+
+    import pandas as pd
+    last_date = pd.Timestamp(df["date"].iloc[-1]).strftime("%d %b %Y")
+    fig.text(0.07, 0.935, f"{name} ({sym}/USD)  -  Liquidation Map + Order Book", color="white",
+             fontsize=17, fontweight="bold")
+    fig.text(0.07, 0.905, f"Kal ki daily close tak (UTC): {last_date}  |  Orange = long liquidation (neeche), "
+             "Jamni = short liquidation (upar)  |  Hara/Laal = order book walls", color="#a9b4c8", fontsize=9)
+    fig.text(0.97, 0.03, "Liquidation map model ka andaza hai, asli data nahi. Maloomat hai, mashwara nahi.",
+             color="#7a8599", fontsize=8, ha="right")
+    fig.savefig(path, dpi=130, facecolor=C.BG)
+    plt.close(fig)
+
+
 # ------------------------------------------------------------------- per coin
 def coin_summary(df):
     last = C.add_indicators(df).iloc[-1]
@@ -206,6 +372,7 @@ def build_coin(sym, pair, name, bitstamp, out_dir):
         raise RuntimeError(f"{sym}: kam candles ({len(df)})")
     price = float(df["close"].iloc[-1])
     extras = {"zones": [], "walls": [], "venue": "exchange"}
+    asks, bids = [], []
     try:
         extras["zones"] = liq_zones(df)
     except Exception as e:
@@ -224,7 +391,22 @@ def build_coin(sym, pair, name, bitstamp, out_dir):
     summ = coin_summary(df)
     summ["longz"] = max([z for z in extras["zones"] if z["side"] == "long"], key=lambda z: z["strength"], default=None)
     summ["shortz"] = max([z for z in extras["zones"] if z["side"] == "short"], key=lambda z: z["strength"], default=None)
-    return {"sym": sym, "name": name, "cid": f"{sym.lower()}-chart", "png_b64": b64, "text": text, "summary": summ}
+    coin = {"sym": sym, "name": name, "cid": f"{sym.lower()}-chart", "png_b64": b64, "text": text, "summary": summ}
+    try:
+        okx = []
+        try:
+            okx = okx_liqs(sym)
+        except Exception as e:
+            print(sym, "OKX liquidations fail:", str(e)[:100])
+        lpath = os.path.join(out_dir, f"{sym.lower()}-liquidation.png")
+        plot_liq_chart(sym, name, df, extras, asks, bids, okx, lpath)
+        with open(lpath, "rb") as f:
+            lb64 = base64.b64encode(f.read()).decode("ascii")
+        coin["liq"] = {"cid": f"{sym.lower()}-liq", "png_b64": lb64, "text": liq_card_text(price, okx)}
+        print(sym, "liquidation chart ban gayi.")
+    except Exception as e:
+        print(sym, "liquidation chart nahi ban saka:", e)
+    return coin
 
 
 # ----------------------------------------------------------------- Hindi audio
