@@ -1,25 +1,46 @@
 name: Subah ki Crypto Report
 
+# GitHub subah ke 00:00 UTC par bohat bhaari hota hai aur scheduled runs kai ghante late ya gayab ho jate hain.
+# Is liye main run 00:23 UTC (subah 5:23 Pakistan) par rakha hai, aur ek backup run 02:43 UTC (subah 7:43) par.
+# Backup tab hi chalta hai jab aaj ka koi run kamyab na hua ho, taake email do baar na jaye.
 on:
   schedule:
-    - cron: "0 0 * * *"   # 00:00 UTC = Pakistan mein subah 5:00
+    - cron: "23 0 * * *"
+    - cron: "43 2 * * *"
   workflow_dispatch:
     inputs:
       mode:
         description: "morning ya test"
         default: "morning"
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   report:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Aaj ki report pehle se gayi hai ya nahi
+        id: guard
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(date -u +%F)
+          n=$(gh run list --repo "${{ github.repository }}" --workflow morning.yml --status success --limit 30 --json createdAt --jq "[.[] | select(.createdAt >= \"${today}T00:00:00Z\")] | length")
+          echo "Aaj ke kamyab runs: $n"
+          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != 'true'
         with:
           python-version: "3.12"
       - name: Audio aur chart ke liye libraries install karein
+        if: steps.guard.outputs.skip != 'true'
         run: pip install gTTS deep-translator pandas numpy matplotlib
       - name: Report bhejein
+        if: steps.guard.outputs.skip != 'true'
         run: python run.py "${{ github.event.inputs.mode || 'morning' }}"
         env:
           RESEND_API_KEY: ${{ secrets.DESICRYPTOBOT }}
